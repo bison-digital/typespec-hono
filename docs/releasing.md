@@ -86,7 +86,7 @@ The library publishes first, always, because the server resolves it by range.
 
 1. The audit above. Then rehearse, as above, with both packages at their release versions.
 2. Release the library. **The first publish is also the pipeline's canary** - it is the one that
-   proves the token, OIDC and provenance still work. If it fails, nothing else has gone out.
+   proves trusted publishing and provenance still work. If it fails, nothing else has gone out.
 3. Confirm against the registry itself, `curl -s https://registry.npmjs.org/typespec-http-zod`, and
    by the release workflow's conclusion for the tagged commit, not by its colour. `npm view` can
    answer the previous version for minutes after a release; the registry lags the workflow by one

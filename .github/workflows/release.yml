@@ -1,80 +1,183 @@
 name: Release
 
 # **Publishing is deliberate and cannot happen by accident.** This runs only when a `v*` tag is
-# pushed, or when somebody dispatches it by hand. A merge to `main` publishes nothing.
+# pushed, or when somebody dispatches it by hand on one. A merge to `main` publishes nothing.
+#
+# Four jobs, each holding only what it needs. `verify` and `pack` run the repository's own code and
+# its dependencies, so they can write nothing. `publish` holds the identity npm trusts, in the `npm`
+# environment, and runs no code of the repository's: it publishes the tarball `pack` made, as it is.
+# `release` holds the right to write the repository, to make its GitHub release.
+#
+# Every action is pinned to a commit, its tag beside it, so a moved tag changes nothing here.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
-  publish:
+  # **The full gate, against the exact commit being published.** CI passing on a branch is not the
+  # same claim, as a tag can point anywhere.
+  verify:
     runs-on: ubuntu-latest
     permissions:
-      # `write`, not `read`: the last step creates the GitHub release.
-      contents: write
-      # Required for npm provenance: npm exchanges this for a signed attestation linking the
-      # published tarball to the commit and workflow that produced it. Without it, `provenance: true`
-      # in package.json fails the publish rather than silently skipping.
-      id-token: write
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 22
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.23.0
           cache: pnpm
-          registry-url: https://registry.npmjs.org
 
-      # **`--frozen-lockfile` exits 0 on a dangling link.** While `typespec-http-zod` was
-      # unpublished, `pnpm-workspace.yaml` redirected it to `link:../typespec-http-zod` so the two
-      # could be developed together. A release checkout has no sibling on disk: pnpm installs the
-      # dangling symlink, reports success, and the failure surfaces four steps later as a wall of
-      # TS2307 that names the module but not the cause. Measured, not assumed.
+      # **`--frozen-lockfile` exits 0 on a dangling link.** A sibling redirected to a local path, in
+      # `pnpm-workspace.yaml` or by package.json naming its unreleased build, installs as a dangling
+      # symlink in a release checkout, which has no sibling on disk. pnpm reports success and the
+      # failure surfaces later as an import error that names the module but not the cause.
       - name: Refuse to publish against a locally-linked dependency
         run: |
           if grep -qE '^\s+typespec-[a-z-]+:\s*"?(link|file):' pnpm-workspace.yaml; then
-            echo "::error::pnpm-workspace.yaml still overrides a first-party package to a local path."
-            echo "::error::Remove the 'overrides' block and re-run 'pnpm install' so the lockfile"
-            echo "::error::resolves it from the registry, then re-tag."
+            echo "::error::pnpm-workspace.yaml overrides a first-party package to a local path."
+            echo "::error::Remove the override and re-run 'pnpm install' so the lockfile resolves it"
+            echo "::error::from the registry, then re-tag."
+            exit 1
+          fi
+          # A dependency the lockfile resolves to a local path, however package.json spells it
+          # (`link:`, `file:`, a bare `../`), but the package's own `link:` to itself. The `${}`
+          # in it is JavaScript's, so the single quotes are meant.
+          # shellcheck disable=SC2016
+          linked=$(node -e '
+            const text = require("node:fs").readFileSync("pnpm-lock.yaml", "utf8");
+            const importers = (text.split(/^importers:$/m)[1] ?? "").split(/^\S/m)[0];
+            let name = "";
+            const found = [];
+            for (const line of importers.split("\n")) {
+              const key = /^ {6}(\S.*):$/.exec(line);
+              if (key) name = key[1];
+              const version = /^ {8}version: \x27?((?:link|file):[^\x27]*)\x27?$/.exec(line);
+              if (version && version[1] !== "link:" && version[1] !== "link:.") found.push(`${name}: ${version[1]}`);
+            }
+            console.log(found.join(", "));
+          ')
+          if [ -n "$linked" ]; then
+            echo "::error::pnpm-lock.yaml resolves a dependency to a local path: $linked"
+            echo "::error::Name its published version in package.json, re-run 'pnpm install', then re-tag."
             exit 1
           fi
 
       - run: pnpm install --frozen-lockfile
 
-      # The install above can succeed while the dependency is not actually present, so say so here
-      # rather than letting `tsc` be the one to notice.
-      #
-      # **Resolve the package, not `./package.json`.** The first version of this step asked for the
-      # manifest subpath, which the library does not list in `exports`, matching `@typespec/openapi3`
-      # rather than `@typespec/compiler`. So it threw `ERR_PACKAGE_PATH_NOT_EXPORTED` on a dependency
-      # that was present and correct, and failed the release of a package that was fine. A guard that
-      # fires when nothing is wrong is worse than no guard.
-      #
-      # `import.meta.resolve` rather than `require.resolve`: both packages are ESM, and the actual
-      # question is whether the emitter can load it.
-      - name: Verify the dependency resolved
-        run: node --input-type=module -e "await import('typespec-http-zod')"
+      # The install above can succeed while a dependency is not actually present, so say so here
+      # rather than letting `tsc` be the one to notice. The emitter loads the library.
+      - name: Verify the dependencies resolved
+        run: |
+          node --input-type=module -e "await import('typespec-http-zod')"
 
       - run: pnpm build
-
-      # The full gate runs again here, against the exact commit being published. CI passing on the
-      # branch is not the same claim: a tag can point anywhere.
       - run: pnpm test
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm format:check
 
-      # `--provenance` is redundant with publishConfig and stated anyway, because the flag is what a
-      # reader looks for and a silent default is how provenance quietly stops being generated.
-      - run: pnpm publish --access public --provenance --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+  # **Packs the release where nothing can be written**, and hands the tarball on.
+  pack:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.23.0
+          cache: pnpm
 
-      # **A tag is not a release.** Every version so far was published to npm and left no trace on
-      # GitHub: the workflow was named Release and only ever did half of one, so a reader browsing
-      # the repository saw tags and no notes. The notes ARE the changelog section, extracted rather
-      # than rewritten - two accounts of one release is one account too many, and the second drifts.
+      - run: pnpm install --frozen-lockfile
+
+      # **The tag names the version the package carries.** A `v0.8.0` tag on a commit whose
+      # package.json says another version would publish something the tag doesn't name.
+      - name: Refuse a tag that isn't the package's version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::package.json is $version, and the tag is $GITHUB_REF_NAME."
+            exit 1
+          fi
+
+      - run: pnpm build
+      - run: pnpm pack --pack-destination release
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  # **Publishes exactly what `pack` made**, with npm's trusted publishing: npm exchanges this job's
+  # identity, in the `npm` environment, for a short-lived publish credential, and signs the
+  # provenance that ties the tarball to this commit and workflow. No npm token is stored. It checks
+  # out nothing and installs nothing, so no code of the repository's or its dependencies' runs here.
+  publish:
+    needs: pack
+    # Only a version tag publishes, whatever the run was started on.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      # Node 24.23 bundles npm 11.21, past the 11.5.1 trusted publishing needs. No cache: nothing is
+      # installed.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.23.0
+          registry-url: https://registry.npmjs.org
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      # **A re-run finishes a partial publish**: a version npm already holds is skipped, but only when
+      # npm holds these very bytes, and a version npm holds as anything else fails the run. The
+      # tarball is named from `./`: npm reads `release/<file>.tgz` as a GitHub repository, `release`'s.
+      - name: Publish typespec-hono
+        env:
+          PACKAGE: typespec-hono
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          tarball="./release/$PACKAGE-$version.tgz"
+          integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | base64 -w0)"
+          held="$(npm view "$PACKAGE@$version" dist.integrity 2>/dev/null || true)"
+          if [ "$held" = "$integrity" ]; then
+            echo "$PACKAGE@$version is already published, as these bytes: skipped."
+          elif [ -n "$held" ]; then
+            echo "::error::npm holds $PACKAGE@$version as $held, and this run packed $integrity."
+            exit 1
+          else
+            npm publish "$tarball" --access public --provenance
+          fi
+          echo "- \`$PACKAGE@$version\`: \`$integrity\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # **A tag is not a release.** The notes are the changelog's section for the version, taken as it
+  # is: two accounts of one release is one account too many, and the second drifts.
+  release:
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,8 +185,8 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           awk -v v="## [$version]" 'index($0,v)==1{f=1;next} f&&/^## \[/{exit} f' CHANGELOG.md > /tmp/notes.md
           # Fails rather than publishing an empty release: a version with no changelog section is a
-          # release nobody can read, and the tag is already pushed by the time anyone would notice.
+          # release nobody can read.
           test -s /tmp/notes.md
-          # Idempotent, because a publish that failed on auth is rerun against a tag that already exists.
+          # Idempotent: a run that failed is run again against a tag that already exists.
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file /tmp/notes.md
+            || gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file /tmp/notes.md
