@@ -64,6 +64,18 @@ node -e "for (const p of ['typespec-hono','typespec-http-zod','zod'])
   console.log(p, require('./node_modules/'+p+'/package.json').version)"
 ```
 
+**A second rehearsal of the same version needs caches of its own.** pnpm keeps registry metadata
+per host (`localhost+4873`) and tarballs in its global store, keyed by version. Publish the same
+version again after a fix and an install resolves the earlier rehearsal's metadata, takes the
+earlier tarball, and reports success: the fix is never what was tested. Give each rehearsal its own
+cache, store and npm cache, and compare the integrity in the lockfile with the one you published:
+
+```bash
+export pnpm_config_cache_dir=/tmp/rehearsal/pnpm-cache pnpm_config_store_dir=/tmp/rehearsal/pnpm-store
+export npm_config_cache=/tmp/rehearsal/npm-cache
+npm view typespec-http-zod@<version> dist.integrity --registry http://localhost:4873
+```
+
 ### What this catches that a tarball does not
 
 `pnpm pack` plus a `file:` override is quicker and is **not** the same test. It skips version-range

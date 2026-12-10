@@ -1,7 +1,13 @@
-import { readdirSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeHost, compile, listServices } from "@typespec/compiler";
+import {
+	type CompilerOptions,
+	NodeHost,
+	compile,
+	listServices,
+	resolveCompilerOptions,
+} from "@typespec/compiler";
 import { getVersions } from "@typespec/versioning";
 import { $lib } from "../../src/lib.js";
 
@@ -151,6 +157,35 @@ function ownerOfCrash(message: string): FailureOwner {
 }
 
 /**
+ * The compiler options a scenario's own `tspconfig.yaml` declares, or none.
+ *
+ * **A scenario is compiled as the project its author wrote, config included.** From
+ * `@typespec/http-specs@0.1.0-alpha.46`, `type/union/discriminated/extends` ships a `tspconfig.yaml`
+ * enabling the compiler's `union-extends` feature. Without it the compiler refuses the spec
+ * (`union-extends-disabled`) before either emitter runs, and `ownerOfCode` books that unprefixed
+ * compiler code as this emitter's failure. A project using the feature configures it the same way,
+ * so the config is read rather than the scenario excused.
+ *
+ * **Only the scenario's own file, never one found by walking up.** The compiler's lookup would
+ * otherwise climb out of the corpus and read whatever `tspconfig.yaml` the machine running the suite
+ * happens to have above it.
+ */
+async function projectOptionsOf(scenario: Scenario): Promise<CompilerOptions> {
+	const directory = dirname(scenario.mainFile);
+	if (!existsSync(join(directory, "tspconfig.yaml"))) return {};
+	const [options, diagnostics] = await resolveCompilerOptions(NodeHost, {
+		entrypoint: scenario.mainFile,
+		cwd: directory,
+	});
+	if (diagnostics.length > 0) {
+		throw new Error(
+			`${scenario.name}: tspconfig.yaml: ${diagnostics.map((each) => each.message).join("; ")}`,
+		);
+	}
+	return options;
+}
+
+/**
  * Compile one scenario with BOTH emitters, from one program.
  *
  * **One program, not two compiles.** The differential is only meaningful if both artefacts
@@ -182,9 +217,11 @@ export async function compileScenario(
 	 * would then read the last successful run's artefacts and report the scenario as agreeing.
 	 */
 	rmSync(outputDir, { recursive: true, force: true });
+	const project = await projectOptionsOf(scenario);
 	let program;
 	try {
 		program = await compile(NodeHost, scenario.mainFile, {
+			...project,
 			outputDir,
 			/**
 			 * **The router rule, enabled, because the router oracle grades it.** It is a linter rule,

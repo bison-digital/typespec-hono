@@ -423,7 +423,7 @@ Delete any code that flattened a handler's input or mapped a backend's `{ status
 - **An `Http.File` download returns its bytes.** It used to be served empty, so a handler returning
   nothing now fails to compile.
 - **A response header declared with `@encode` takes its encoded type**: `@encode(seconds, int32)
-retryAfter: duration` is a `number`, which is what the server checks it against.
+  retryAfter: duration` is a `number`, which is what the server checks it against.
 
 #### What is emitted
 

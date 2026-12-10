@@ -17,7 +17,7 @@ pnpm add -D typespec-hono @typespec/compiler @typespec/http @typespec/openapi
 pnpm add hono @hono/zod-validator zod secure-json-parse
 ```
 
-Install the three `@typespec` packages at one version, 1.15 or later. Peer dependencies: `hono`,
+Install the three `@typespec` packages at one version, 1.18 or later, and `zod` 4.6.6 or later. Peer dependencies: `hono`,
 `@hono/zod-validator`, `zod`, `secure-json-parse`, `@typespec/compiler`, `@typespec/http` and
 `@typespec/openapi`.
 

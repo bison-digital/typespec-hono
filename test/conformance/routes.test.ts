@@ -1,5 +1,5 @@
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -398,14 +398,41 @@ describe("the generated server mounts what the document declares", () => {
 		 * `@typespec/openapi3` drops it from the document, rather than being refused. The scenario had
 		 * never been graded at all while it failed to compile.
 		 *
-		 * Both survivors mirror a first-party rule. openapi3 raises its own error on the status-code
-		 * range, and the discriminator one is upstream `microsoft/typespec#7141`.
+		 * Each survivor mirrors a first-party rule. openapi3 raises its own error on the status-code
+		 * range, and the two discriminator ones are upstream `microsoft/typespec#7141`:
+		 * `type/union/discriminated/extends` arrived with `@typespec/http-specs` 0.1.0-alpha.46.
 		 */
 		expect(ours.toSorted()).toEqual([
 			"response/status-code-range :: typespec-http-zod/unsupported-status-code-range",
 			"type/union/discriminated :: typespec-http-zod/undeclared-discriminator",
+			"type/union/discriminated/extends :: typespec-http-zod/undeclared-discriminator",
 		]);
 		expect(ours.filter((entry) => entry.includes("crashed"))).toEqual([]);
+	});
+
+	it("compiles each scenario with the config it ships, so the compiler refuses none", () => {
+		/**
+		 * **A compiler diagnostic has no library prefix, and `ownerOfCode` books it as this
+		 * emitter's.** `type/union/discriminated/extends` ships a `tspconfig.yaml` enabling the
+		 * `union-extends` feature; compiled without it, the compiler refused it with
+		 * `union-extends-disabled` before either emitter ran, and the scenario counted as a failure of
+		 * ours that no change here could fix. The corpus is compiled as its authors configured it.
+		 */
+		const synthetic = new Set(["emitter-crashed", "harness"]);
+		const refusedByCompiler = sources
+			.filter(
+				(compiled) =>
+					compiled.failure !== undefined &&
+					!compiled.failure.code.includes("/") &&
+					!synthetic.has(compiled.failure.code),
+			)
+			.map((compiled) => `${compiled.scenario.name} :: ${compiled.failure?.code}`);
+		expect(refusedByCompiler).toEqual([]);
+		// Non-vacuity: the arm is about scenarios that ship a config, and at least one does.
+		const configured = sources.filter((compiled) =>
+			existsSync(join(dirname(compiled.scenario.mainFile), "tspconfig.yaml")),
+		);
+		expect(configured.length).toBeGreaterThanOrEqual(1);
 	});
 });
 

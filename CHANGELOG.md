@@ -8,6 +8,47 @@ published types; a patch will not. The **emitted output is part of the API**, a 
 `registerRoutes` returns, to a validator's shape, or to what a handler receives is a change a
 consumer feels, and is treated as such here rather than as an implementation detail.
 
+## [0.32.0] - 2026-12-10
+
+Breaking: TypeSpec 1.18 is required, and the generated server validates a tuple, an enum member
+renamed with `@encodedName` and a named list the way `@typespec/openapi3` 1.18 publishes them.
+
+Upgrading: move `@typespec/compiler`, `@typespec/http`, `@typespec/openapi` and `@typespec/openapi3`
+to 1.18, any `@typespec/*` 0.x library you use to 0.88, and `zod` to 4.6.6 or later, then regenerate.
+The validators are `typespec-http-zod`'s, and its changelog lists what 1.18 changes in them.
+
+### Changed, breaking
+
+- **Requires `typespec-http-zod` `^0.35.0`**, its TypeSpec 1.18 release, which `^0.34.0` does not
+  reach.
+- **TypeSpec 1.18 or later.** The `@typespec/compiler`, `@typespec/http` and `@typespec/openapi`
+  peers are `^1.18.0`.
+- **`zod` 4.6.6 or later.** Earlier versions can exhaust memory validating an oversized value
+  against a constrained collection,
+  [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5), and the generated
+  validators constrain a collection wherever the spec does, so a request can send such a value.
+- **A tuple holds exactly as many values as it has positions.** Where openapi3 publishes OpenAPI 3.1
+  or later, a request whose tuple is shorter, empty, longer, or holds a wrong value at a position is
+  answered by `deps.invalid`, and the handler's input types it `[A, B]`. Where it publishes 3.0, its
+  default, any values of the right count reach the handler, and any other count is answered by
+  `deps.invalid`. Where it publishes 3.0 and a later version together, a model holding a tuple fails
+  the compile with `typespec-http-zod/ambiguous-tuple`; keep one version in `openapi-versions`.
+- **An enum member renamed with `@encodedName("application/json", ...)` is its encoded name.** A
+  request sending the name reaches the handler with it, and one sending the member's value is
+  answered by `deps.invalid`. A handler returning the value gets `ResponseContractError` in
+  `app.onError`.
+- **A named list of a model the request does not reshape is the canonical list.** `model Tags is
+  Tag[]` in a create body whose `Tag` the create leaves as it is is `Tags`, validated by
+  `tagsSchema`, and `TagsCreate` and `tagsCreateSchema` are no longer declared. Code importing either
+  stops compiling; import `Tags`.
+
+### Fixed
+
+- **A handler returning a tuple is checked against its positions when it compiles.** The type a
+  handler's result is checked against kept a list's element type and dropped a tuple's positions and
+  length, so a tuple one value too long compiled, and the server answered it with
+  `ResponseContractError`.
+
 ## [0.31.1] - 2026-10-22
 
 A patch: no route, validator, type or emitted code changes.
@@ -781,7 +822,7 @@ Requires `typespec-http-zod@^0.19.0`. Two changes to the signature a handler is 
   any uniform dispatch - is typed `(ctx, input)`, and TypeScript refuses a function with MORE
   parameters than the signature it is assigned to, so a single parameterless operation made the whole
   surface unassignable: `TS2322: Target signature provides too few arguments. Expected 2 or more, but
-got 1.`
+  got 1.`
 
   **This breaks nothing.** Fewer parameters is always assignable, so a handler already written
   `(ctx) => ...` keeps compiling untouched, and `test/openmodel/signature.test.ts` holds both halves so

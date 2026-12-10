@@ -69,6 +69,8 @@ jobs:
           fi
 
       - run: pnpm install --frozen-lockfile
+      # **No known advisory goes unanswered.** It fails on any advisory the lockfile resolves.
+      - run: pnpm audit
 
       # The install above can succeed while a dependency is not actually present, so say so here
       # rather than letting `tsc` be the one to notice. The emitter loads the library.

@@ -1637,8 +1637,9 @@ type ProducedKeyOf<T> = keyof {
 
 type Produced<T> = T extends (...args: never[]) => unknown
 	? T
-	: T extends readonly (infer Element)[]
-		? readonly Produced<Element>[]
+	: T extends readonly unknown[]
+		? // Mapped over the list itself, so a tuple keeps its positions and its length.
+			{ readonly [K in keyof T]: Produced<T[K]> }
 		: T extends object
 			? [ProducedKeyOf<T>] extends [never]
 				? { readonly [K in keyof T]: Produced<T[K]> }

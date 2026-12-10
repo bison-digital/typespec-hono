@@ -35,6 +35,8 @@ jobs:
       # the library first - which `docs/releasing.md` is about.
 
       - run: pnpm install --frozen-lockfile
+      # **No known advisory goes unanswered.** It fails on any advisory the lockfile resolves.
+      - run: pnpm audit
       - run: pnpm build
       - run: pnpm test
       # LAST, always, see the library's workflow for why.
